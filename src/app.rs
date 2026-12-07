@@ -4,6 +4,7 @@ mod chrome;
 mod console;
 mod dialogs;
 mod examples;
+mod git;
 mod postman;
 mod environment;
 mod mocks;
@@ -12,6 +13,7 @@ mod runner;
 mod terminal;
 mod toolsets;
 mod views;
+mod websocket;
 mod request;
 mod response;
 mod sidebar;
@@ -75,6 +77,8 @@ enum BodyView {
 enum SidebarMode {
     Explorer,
     History,
+    /// Source Control: collections in Git repositories.
+    Git,
 }
 
 /// Tabs of the bottom panel.
@@ -194,15 +198,19 @@ struct Tab {
     /// Example open in the Examples section.
     example_sel: Option<Uuid>,
     state: TabState,
+    /// WebSocket connection and messages (WebSocket requests only).
+    ws: websocket::WsSession,
 }
 
 impl Tab {
     fn new(request: Request, collection: Option<Uuid>, saved: Option<Request>) -> Self {
+        // A WebSocket request opens on its message.
+        let req_section = if request.is_websocket() { ReqSection::Body } else { ReqSection::Params };
         Self {
             request,
             collection,
             saved,
-            req_section: ReqSection::Params,
+            req_section,
             resp_section: RespSection::Body,
             body_view: BodyView::Pretty,
             wrap: true,
@@ -215,6 +223,7 @@ impl Tab {
             test_filter: 0,
             example_sel: None,
             state: TabState::Idle,
+            ws: Default::default(),
         }
     }
     fn is_dirty(&self) -> bool {
@@ -337,6 +346,8 @@ enum TreeAction {
     MockFromExamples(Uuid),
     Export(Uuid),
     Run(Uuid),
+    /// Show the collection in Source Control.
+    Git(Uuid),
     MoveInto { drag: DragItem, collection: Uuid, folder: Option<Uuid> },
     MoveAfter { drag: DragItem, collection: Uuid, after: Uuid },
     /// A click on a request or folder row, with the modifiers that change the selection.
@@ -368,6 +379,10 @@ enum Msg {
     /// An OAuth 2.0 token request finished.
     OAuth { job: Uuid, outcome: Box<crate::oauth2::Outcome> },
     Postman(PostmanReply),
+    /// Git work finished (status, an operation, a diff, a clone).
+    Git(git::GitReply),
+    /// Something happened on a tab's WebSocket connection.
+    Ws { tab: Uuid, event: crate::ws::WsEvent },
 }
 
 pub struct RustmanApp {
@@ -432,6 +447,10 @@ pub struct RustmanApp {
     terminal: Option<terminal::Terminal>,
     /// The terminal had keyboard focus last frame (app shortcuts go to the shell).
     terminal_focused: bool,
+    /// Source Control panel and the sync of linked collections with their files.
+    git: git::GitUi,
+    /// For work started outside of drawing (dialog actions).
+    egui_ctx: egui::Context,
     #[cfg(debug_assertions)]
     frame_no: u64,
 }
@@ -495,6 +514,8 @@ impl RustmanApp {
             bottom_tab: BottomTab::Console,
             terminal: None,
             terminal_focused: false,
+            git: Default::default(),
+            egui_ctx: cc.egui_ctx.clone(),
             #[cfg(debug_assertions)]
             frame_no: 0,
             ws,
@@ -528,6 +549,9 @@ impl RustmanApp {
             return;
         }
         self.last_save_check = Instant::now();
+        // Linked collections go to their files with the same rhythm (and files changed by git
+        // come back in).
+        self.git_sync();
         let json = self.snapshot_json();
         if json != self.last_saved_json {
             match storage::save(&self.ws) {
@@ -688,7 +712,8 @@ impl RustmanApp {
     }
 
     /// Stops what a closed tab was still doing.
-    fn drop_tab(&mut self, tab: Tab) {
+    fn drop_tab(&mut self, mut tab: Tab) {
+        tab.ws.abort();
         if let TabState::Loading { handle, log_id, .. } = tab.state {
             handle.abort();
             if let Some(id) = log_id {
@@ -776,6 +801,9 @@ impl RustmanApp {
 
     fn send(&mut self, i: usize, ctx: &egui::Context) {
         let Some(tab) = self.tabs.get(i) else { return };
+        if tab.request.is_websocket() {
+            return self.ws_connect(i, ctx);
+        }
         if matches!(tab.state, TabState::Loading { .. }) {
             return;
         }
@@ -822,6 +850,8 @@ impl RustmanApp {
                 }
                 Msg::OAuth { job, outcome } => self.finish_oauth(job, *outcome),
                 Msg::Postman(reply) => self.postman_reply(reply),
+                Msg::Ws { tab, event } => self.ws_event(tab, event),
+                Msg::Git(reply) => self.git_reply(reply),
                 Msg::Done { tab, executed } => {
                     let Some(t) = self.tabs.iter_mut().find(|t| t.request.id == tab) else { continue };
                     let TabState::Loading { snapshot, log_id, env, collection, .. } = std::mem::replace(&mut t.state, TabState::Idle) else {
@@ -1090,6 +1120,7 @@ impl RustmanApp {
             TreeAction::EditFolder { collection, folder, section } => self.folder_editor = Some((collection, folder, section)),
             TreeAction::Export(id) => self.export_collection(id),
             TreeAction::Run(id) => self.open_runner(id),
+            TreeAction::Git(id) => self.open_git_for(id),
             TreeAction::MockFromExamples(id) => self.mock_from_examples(id),
             TreeAction::MoveInto { drag, collection, folder } => {
                 self.move_item(
@@ -1281,7 +1312,11 @@ impl RustmanApp {
         });
         let on_request = !self.side_focused;
         if send && on_request {
-            self.send(self.active, ctx);
+            // On a connected WebSocket tab, Ctrl+Enter sends the message instead.
+            match self.tabs.get(self.active) {
+                Some(t) if t.request.is_websocket() && t.ws.is_live() => self.ws_send(self.active),
+                _ => self.send(self.active, ctx),
+            }
         }
         if save && on_request {
             self.save_tab(self.active);
@@ -1311,13 +1346,24 @@ impl RustmanApp {
 #[cfg(debug_assertions)]
 impl RustmanApp {
     /// Dev-only automation for UI checks without a screenshot tool:
-    /// `RUSTMAN_AUTOSEND=1`, `RUSTMAN_OPEN=globals|env|collection|import|code|cookies|settings|history|new_menu|console|spec|mock|dataset|doc|toolset|runner|terminal|oauth|settings_proxy|settings_certs`,
+    /// `RUSTMAN_AUTOSEND=1`, `RUSTMAN_WS_SEND=1`, `RUSTMAN_GIT_COMMIT=msg`, `RUSTMAN_OPEN=git|git_diff|globals|env|collection|import|code|cookies|settings|history|new_menu|console|spec|mock|dataset|doc|toolset|runner|terminal|oauth|settings_proxy|settings_certs`,
     /// `RUSTMAN_SECTION=body|auth|headers|settings|docs|scripts|scripts_post`, `RUSTMAN_RESP=tests|headers|cookies`,
     /// `RUSTMAN_SCREENSHOT=out.png`, `RUSTMAN_SHOT_FRAME=n`.
     fn debug_hooks(&mut self, ctx: &egui::Context) {
         self.frame_no += 1;
         if self.frame_no == 5 && std::env::var_os("RUSTMAN_AUTOSEND").is_some() {
             self.send(self.active, ctx);
+        }
+        // `RUSTMAN_GIT_COMMIT=message`: commit the first linked collection, as the Commit button does.
+        if self.frame_no == 150
+            && let Ok(msg) = std::env::var("RUSTMAN_GIT_COMMIT")
+            && let Some(id) = self.ws.git_links.first().map(|l| l.collection)
+        {
+            self.git_commit_now(id, msg, ctx);
+        }
+        // `RUSTMAN_WS_SEND=1`: once connected, send the WebSocket composer's message (twice).
+        if std::env::var_os("RUSTMAN_WS_SEND").is_some() && (self.frame_no == 15 || self.frame_no == 18) {
+            self.ws_send(self.active);
         }
         if self.frame_no == 2 {
             match std::env::var("RUSTMAN_OPEN").as_deref() {
@@ -1343,6 +1389,14 @@ impl RustmanApp {
                     }
                 }
                 Ok("code") => self.right_panel = Some(RightPanel::Code),
+                Ok("git") => self.sidebar_mode = SidebarMode::Git,
+                Ok("git_diff") => {
+                    self.sidebar_mode = SidebarMode::Git;
+                    if let Some(id) = self.ws.git_links.first().map(|l| l.collection) {
+                        let ctx = ctx.clone();
+                        self.git_show_diff(id, &ctx);
+                    }
+                }
                 Ok("cookies") => self.cookies_open = true,
                 Ok("settings") => self.settings_open = true,
                 Ok("settings_proxy") => {
@@ -1642,7 +1696,11 @@ impl RustmanApp {
                     .frame(egui::Frame::new().fill(p.bg))
                     .show(ui, |ui| {
                         ui.set_min_height(ui.available_height());
-                        self.response_panel(ui);
+                        if self.tabs[self.active].request.is_websocket() {
+                            self.ws_panel(ui);
+                        } else {
+                            self.response_panel(ui);
+                        }
                     });
                 egui::CentralPanel::no_frame().show(ui, |ui| self.request_sections(ui));
             });

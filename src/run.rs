@@ -100,6 +100,8 @@ pub async fn run(plan: RunPlan, jar: Arc<reqwest::cookie::Jar>, mut on_event: im
 pub fn flatten(items: &[Item], folders: &mut Vec<String>, out: &mut Vec<(Vec<String>, Request)>) {
     for i in items {
         match i {
+            // WebSocket requests stay open for messages: there is nothing to run.
+            Item::Request(r) if r.is_websocket() => {}
             Item::Request(r) => out.push((folders.clone(), r.clone())),
             Item::Folder(f) => {
                 folders.push(f.name.clone());

@@ -61,6 +61,8 @@ scripts/install-desktop.sh --uninstall
 - **Console** (status bar → Console, hoặc Ctrl+Alt+C): log mọi request đã gửi với URL đã thay biến, request/response headers và body, thời gian, kích thước, lỗi; lọc theo chữ hoặc chỉ lỗi; chuột phải để copy URL/response.
 - **Toolsets (MCP)**: chọn các request đã lưu làm *tool* cho AI agent (Claude Code, Cursor, VS Code…). Rustman chạy một MCP server cục bộ ở `http://localhost:<port>/mcp` (Streamable HTTP). Các `{{biến}}` của request mà agent cần điền trở thành tham số của tool (có mô tả, bắt buộc/không); các biến còn lại lấy giá trị từ environment / collection đang dùng. Nút *Connect* có sẵn lệnh `claude mcp add --transport http …` và JSON config. Có log các lần agent gọi tool.
 - **Terminal** (status bar → Terminal, hoặc Ctrl+\`): shell thật trong PTY (bash/zsh/PowerShell) nằm chung panel với Console. Hỗ trợ màu 16/256/truecolor, phím mũi tên, Ctrl+C/D/Z…, dán (bracketed paste), cuộn lại lịch sử bằng chuột, chương trình toàn màn hình (vim, htop). Ctrl+Shift+C hoặc nút copy để chép màn hình.
+- **WebSocket** (New → WebSocket, hoặc gõ URL `ws://` / `wss://`): *Connect* thực hiện handshake với headers, auth, query params và `{{biến}}` của request; tab *Message* là ô soạn tin (Text hoặc JSON, `{{biến}}` được thay khi gửi, Ctrl+Enter để gửi). Panel dưới liệt kê tin đã gửi / nhận kèm kích thước và thời gian (bấm để mở rộng, JSON được format, Copy), có tìm kiếm và Clear; *Handshake* hiện headers 101 của server. TLS dùng CA và client certificate trong Settings và tuỳ chọn *Verify SSL* của request. Kết nối và lỗi được ghi vào Console và History. Chưa hỗ trợ: proxy cho WebSocket, gửi tin binary, scripts.
+- **Git cho collection** (sidebar → Source Control, hoặc chuột phải collection → *Source control (Git)*): lưu collection thành file JSON (`<tên>.rustman.json`) trong một Git repository, mở collection từ repository, hoặc clone repository rồi mở các collection trong đó. Rustman ghi file mỗi khi collection thay đổi và nạp lại collection khi file thay đổi (pull, đổi branch, sửa bằng editor khác): tab chưa sửa hiện bản mới, tab đang sửa giữ nguyên. Panel hiện branch (đổi / tạo mới), ↑ahead ↓behind, Pull / Push / Fetch, thay đổi kèm diff, Discard, ô commit (chỉ commit file collection, các file khác trong repo giữ nguyên), các commit đã chạm vào file và *Restore this version*. Xung đột merge trong file được báo và có thể abort merge. Token, mật khẩu, API key, client secret không được ghi vào file (giá trị chỉ là `{{biến}}` thì giữ) và được lấy lại từ workspace sau khi pull, trừ khi bật *Write secrets into the file*. Field giữ giá trị mặc định không được ghi, nên diff chỉ hiện thay đổi thật. Git là lệnh `git` của hệ thống nên dùng config, SSH key và credential helper sẵn có của bạn.
 - **Cookie jar** dùng chung giữa các request (Tools → Clear cookies để xoá).
 - **History** của các request đã gửi.
 - **Import**: Postman Collection v2.1 (kể cả script, auth, mô tả của folder và examples), Postman Environment, OpenAPI 3 / Swagger 2 (JSON hoặc YAML, tạo cả spec lẫn collection), lệnh cURL (dán thẳng vào ô URL cũng được). Tab *From Postman* import thẳng từ tài khoản Postman qua Postman API: dán API key (Postman → Settings → API keys, hoặc đặt biến môi trường `POSTMAN_API_KEY`), chọn workspace rồi tick các collection/environment cần lấy, không cần export file. Key chỉ giữ trong bộ nhớ, không ghi ra đĩa.
@@ -147,6 +149,8 @@ Workspace được lưu vào `~/.local/share/rustman/workspace.json` (Linux). Đ
 | `src/oauth2.rs` | OAuth 2.0: các grant, PKCE, nhận callback trên localhost, refresh token |
 | `src/run.rs` | Vòng lặp chạy collection (dùng chung cho tab Runner và `rustman run`) |
 | `src/cli.rs` | Lệnh `rustman run`: đọc tham số, reporter cli/json/junit |
+| `src/ws.rs` | Kết nối WebSocket: handshake từ request đã chuẩn bị, TLS bằng rustls, chuyển tin hai chiều |
+| `src/gitsync.rs` | Collection trong Git: định dạng file (gọn, không có secret), quyết định đồng bộ file ↔ collection, chạy `git` (status, commit, pull, push, branch, diff, clone) |
 | `src/exec.rs` | Chạy một request trọn vẹn: pre-request script → thay biến → gửi → post-response script |
 | `src/script.rs` | Sandbox QuickJS cho script, truyền biến/request/response qua JSON, `pm.sendRequest` |
 | `src/script/prelude.js` | API `pm` (biến, request, response, `pm.test`, `pm.expect`, JSON schema, ...) viết bằng JS |
@@ -180,6 +184,8 @@ Workspace được lưu vào `~/.local/share/rustman/workspace.json` (Linux). Đ
 | `src/app/toolsets.rs` | Tab toolset (chọn tool, tham số, chạy MCP server) |
 | `src/app/terminal.rs` | Terminal tích hợp (portable-pty + vt100) |
 | `src/app/views.rs` | Tab spec, dataset, document; header chung; renderer Markdown |
+| `src/app/websocket.rs` | Tab WebSocket: connect / disconnect, ô soạn tin, danh sách tin |
+| `src/app/git.rs` | Panel Source Control và đồng bộ collection đã liên kết với file của nó |
 
 ## License
 

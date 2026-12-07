@@ -195,8 +195,8 @@ impl RustmanApp {
                             if resp.hovered() {
                                 ui.painter().rect_filled(row, 4.0, p.hover);
                             }
-                            let (m, f) = pm::method_label_font(r.method, 10.0);
-                            paint_text(ui, pos2(row.left() + 8.0, row.top() + 14.0), &m, f, p.method(r.method), 40.0);
+                            let (m, f, color) = super::websocket::request_badge(p, r, 10.0);
+                            paint_text(ui, pos2(row.left() + 8.0, row.top() + 14.0), &m, f, color, 40.0);
                             paint_text(ui, pos2(row.left() + 48.0, row.top() + 14.0), &r.name, regular(14.0), p.text, row.width() - 56.0);
                             paint_text(ui, pos2(row.left() + 48.0, row.top() + 32.0), path, regular(12.0), p.text3, row.width() - 56.0);
                             if resp.clicked() {
@@ -257,8 +257,8 @@ impl RustmanApp {
                     }
                     let cy = rect.center().y;
                     let mut x = inner.left() + 12.0;
-                    let (m, f) = pm::method_label_font(tab.request.method, 11.0);
-                    let mcolor = if selected { p.method(tab.request.method) } else { p.method(tab.request.method).gamma_multiply(0.75) };
+                    let (m, f, color) = super::websocket::request_badge(p, &tab.request, 11.0);
+                    let mcolor = if selected { color } else { color.gamma_multiply(0.75) };
                     x += paint_text(ui, pos2(x, cy), &m, f, mcolor, 50.0) + 6.0;
                     let name_color = if selected { p.text } else { p.text2 };
                     paint_text(ui, pos2(x, cy), &tab.request.name, regular(13.0), name_color, inner.right() - 30.0 - x);

@@ -61,6 +61,8 @@ scripts/install-desktop.sh --uninstall
 - **Console** (status bar → Console, or Ctrl+Alt+C): logs every request sent, with the resolved URL, request/response headers and bodies, timing, size and errors; filter by text or errors only; right-click to copy the URL/response.
 - **Toolsets (MCP)**: expose saved requests as *tools* for AI agents (Claude Code, Cursor, VS Code…). Rustman runs a local MCP server at `http://localhost:<port>/mcp` (Streamable HTTP). The request `{{variables}}` the agent should fill in become tool parameters (with description, required or optional); the rest are resolved from the active environment / collection. The *Connect* button provides a ready-made `claude mcp add --transport http …` command and JSON config. Agent tool calls are logged.
 - **Terminal** (status bar → Terminal, or Ctrl+\`): a real shell in a PTY (bash/zsh/PowerShell) sharing the panel with the Console. Supports 16/256/truecolor, arrow keys, Ctrl+C/D/Z…, bracketed paste, mouse-wheel scrollback, full-screen programs (vim, htop). Ctrl+Shift+C or the copy button copies the screen.
+- **WebSocket** (New → WebSocket, or type a `ws://` / `wss://` URL): *Connect* runs the handshake with the request's headers, auth, query params and `{{variables}}`; the *Message* tab is the composer (Text or JSON, `{{variables}}` filled in when sent, Ctrl+Enter sends). The lower pane lists sent and received messages with size and time (click one to expand it, pretty JSON, Copy), with search and Clear; *Handshake* shows the server's 101 headers. TLS uses the CA and client certificates from Settings and the request's *Verify SSL*. Connections and errors are logged in the Console and History. Not yet: proxies for WebSocket, binary messages to send, scripts.
+- **Git for collections** (sidebar → Source Control, or right-click a collection → *Source control (Git)*): save a collection as a JSON file (`<name>.rustman.json`) in a Git repository, open one from a repository, or clone a repository and open the collections in it. Rustman writes the file on every change and reloads the collection when the file changes (pull, branch switch, another editor): open tabs without edits show the new version, tabs with edits keep them. The panel shows the branch (switch / create), ↑ahead ↓behind, Pull / Push / Fetch, the change with its diff, Discard, a commit box (only the collection file is committed; other files in the repository are left alone), the commits that touched the file, and *Restore this version*. A merge conflict in the file is reported and the merge can be aborted. Tokens, passwords, API keys and client secrets stay out of the file (values that are only `{{variables}}` are kept) and come back from the local workspace after a pull, unless *Write secrets into the file* is on. Fields left at their default are not written, so diffs only show real changes. Git is the system `git`, so your config, SSH keys and credential helpers apply.
 - **Cookie jar** shared across requests (Tools → Clear cookies to reset).
 - **History** of sent requests.
 - **Import**: Postman Collection v2.1 (including folder scripts, auth, descriptions and examples), Postman Environment, OpenAPI 3 / Swagger 2 (JSON or YAML, creates both a spec and a collection), cURL commands (you can paste one straight into the URL bar). The *From Postman* tab imports straight from a Postman account through the Postman API: paste an API key (Postman → Settings → API keys, or set `POSTMAN_API_KEY`), pick a workspace and tick the collections/environments to bring over, no file export needed. The key stays in memory and is never written to disk.
@@ -147,6 +149,8 @@ The workspace is saved to `~/.local/share/rustman/workspace.json` (Linux). Set `
 | `src/oauth2.rs` | OAuth 2.0: grants, PKCE, localhost callback listener, token refresh |
 | `src/run.rs` | Collection run loop (shared by the Runner tab and `rustman run`) |
 | `src/cli.rs` | `rustman run` command: argument parsing, cli/json/junit reporters |
+| `src/ws.rs` | WebSocket connection: handshake from a prepared request, rustls TLS, message relay |
+| `src/gitsync.rs` | Collections in Git: the file format (compact, without secrets), file/collection sync decisions, running `git` (status, commit, pull, push, branches, diff, clone) |
 | `src/exec.rs` | Running one request end to end: pre-request script → variable substitution → send → post-response script |
 | `src/script.rs` | QuickJS script sandbox, passing variables/request/response as JSON, `pm.sendRequest` |
 | `src/script/prelude.js` | The `pm` API (variables, request, response, `pm.test`, `pm.expect`, JSON schema, ...) written in JS |
@@ -180,6 +184,8 @@ The workspace is saved to `~/.local/share/rustman/workspace.json` (Linux). Set `
 | `src/app/toolsets.rs` | Toolset tab (tool selection, parameters, running the MCP server) |
 | `src/app/terminal.rs` | Integrated terminal (portable-pty + vt100) |
 | `src/app/views.rs` | Spec, dataset and document tabs; shared header; Markdown renderer |
+| `src/app/websocket.rs` | WebSocket tabs: connect / disconnect, message composer, message log |
+| `src/app/git.rs` | Source Control panel and keeping linked collections in step with their files |
 
 ## License
 

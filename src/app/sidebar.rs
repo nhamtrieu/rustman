@@ -16,6 +16,7 @@ enum RowKind {
     Collection,
     Folder,
     Request(Method),
+    WebSocket,
 }
 
 struct RowOut {
@@ -87,7 +88,7 @@ impl RustmanApp {
         ui.add_space(6.0);
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
-            let total = 48.0 * 2.0 + 17.0;
+            let total = 48.0 * 3.0 + 17.0 * 2.0;
             ui.add_space(((ui.available_width() - total) / 2.0).max(0.0));
             if mode_icon(ui, icons::CUBE, self.sidebar_mode == SidebarMode::Explorer, "Collections & Environments").clicked() {
                 self.sidebar_mode = SidebarMode::Explorer;
@@ -98,6 +99,13 @@ impl RustmanApp {
             ui.add_space(4.0);
             if mode_icon(ui, icons::CLOCK_COUNTER_CLOCKWISE, self.sidebar_mode == SidebarMode::History, "History").clicked() {
                 self.sidebar_mode = SidebarMode::History;
+            }
+            ui.add_space(4.0);
+            let (r, _) = ui.allocate_exact_size(vec2(9.0, 30.0), Sense::hover());
+            ui.painter().vline(r.center().x, r.top() + 8.0..=r.bottom() - 8.0, Stroke::new(1.0, p.input_border));
+            ui.add_space(4.0);
+            if mode_icon(ui, icons::GIT_BRANCH, self.sidebar_mode == SidebarMode::Git, "Source Control").clicked() {
+                self.sidebar_mode = SidebarMode::Git;
             }
         });
         ui.add_space(8.0);
@@ -120,6 +128,14 @@ impl RustmanApp {
             }
             match picked {
                 Some(NewKind::Http) => self.new_tab(),
+                Some(NewKind::WebSocket) => {
+                    self.new_tab();
+                    if let Some(t) = self.tabs.last_mut() {
+                        t.request.kind = RequestKind::WebSocket;
+                        t.request.name = "Untitled WebSocket".into();
+                        t.req_section = ReqSection::Body;
+                    }
+                }
                 Some(NewKind::Collection) => self.new_collection(),
                 Some(NewKind::Environment) => {
                     self.env_section_open = true;
@@ -158,6 +174,7 @@ impl RustmanApp {
         match self.sidebar_mode {
             SidebarMode::Explorer => self.explorer(ui),
             SidebarMode::History => self.history(ui),
+            SidebarMode::Git => self.git_panel(ui),
         }
     }
 
@@ -504,8 +521,8 @@ impl RustmanApp {
                 }
                 let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::click());
                 row_bg(ui, rect, resp.hovered(), false, false, p);
-                let (m, f) = pm::method_label_font(h.request.method, 10.0);
-                paint_text(ui, pos2(rect.left() + 24.0, rect.center().y), &m, f, p.method(h.request.method), 40.0);
+                let (m, f, color) = super::websocket::request_badge(p, &h.request, 10.0);
+                paint_text(ui, pos2(rect.left() + 24.0, rect.center().y), &m, f, color, 40.0);
                 let url = if h.request.url.is_empty() { &h.request.name } else { &h.request.url };
                 paint_text(ui, pos2(rect.left() + 62.0, rect.center().y), url, regular(14.0), p.text, rect.width() - 72.0);
                 let tip = format!(
@@ -547,10 +564,11 @@ fn collection_rows(ui: &mut Ui, tc: &mut TreeCtx, c: &Collection, p: &Palette) {
         tc.actions.push(TreeAction::MoveInto { drag: *d, collection: cid, folder: None });
     }
     let menu = |ui: &mut Ui, actions: &mut Vec<TreeAction>| {
-        let items: [(&str, TreeAction); 12] = [
+        let items: [(&str, TreeAction); 13] = [
             ("Add request", TreeAction::NewRequest { collection: cid, folder: None }),
             ("Add folder", TreeAction::NewFolder { collection: cid, folder: None }),
             ("Run collection", TreeAction::Run(cid)),
+            ("Source control (Git)", TreeAction::Git(cid)),
             ("Mock from examples", TreeAction::MockFromExamples(cid)),
             ("Edit", TreeAction::EditCollection(cid, CollSection::Overview)),
             ("Variables", TreeAction::EditCollection(cid, CollSection::Variables)),
@@ -649,7 +667,8 @@ fn items_rows(ui: &mut Ui, tc: &mut TreeCtx, coll: Uuid, items: &[Item], depth: 
                 tc.rows.push((coll, rid));
                 let multi = tc.in_multi((coll, rid));
                 let selected = tc.active == Some(r.id) || multi;
-                let out = tree_row(ui, tc, Id::unique(("req", r.id)), depth, RowKind::Request(r.method), &r.name, selected, false, guides, target);
+                let kind = if r.is_websocket() { RowKind::WebSocket } else { RowKind::Request(r.method) };
+                let out = tree_row(ui, tc, Id::unique(("req", r.id)), depth, kind, &r.name, selected, false, guides, target);
                 drag_and_drop(&out.resp, tc, coll, rid, false);
                 if tc.row_clicks(ui, &out.resp, (coll, rid)) {
                     tc.actions.push(TreeAction::Open { collection: coll, request: rid });
@@ -772,7 +791,7 @@ fn tree_row(
     }
     row_bg(ui, rect, hovered, selected, focused, p);
     if dragging_over {
-        if matches!(kind, RowKind::Request(_)) {
+        if matches!(kind, RowKind::Request(_) | RowKind::WebSocket) {
             ui.painter().hline(rect.shrink2(vec2(8.0, 0.0)).x_range(), rect.bottom() - 1.0, Stroke::new(2.0, p.accent));
         } else {
             ui.painter().rect_stroke(rect.shrink2(vec2(8.0, 1.0)), 4.0, Stroke::new(1.5, p.accent), StrokeKind::Inside);
@@ -798,8 +817,12 @@ fn tree_row(
             let w = paint_text(ui, pos2(x0 + 56.0 + base, cy + 0.5), &s, f, p.method(m), 40.0);
             (x0 + 79.0 + base).max(x0 + 56.0 + base + w + 3.0)
         }
+        RowKind::WebSocket => {
+            let w = paint_text(ui, pos2(x0 + 56.0 + base, cy + 0.5), "WS", semibold(9.5), p.orange, 40.0);
+            (x0 + 79.0 + base).max(x0 + 56.0 + base + w + 3.0)
+        }
     };
-    let has_plus = !matches!(kind, RowKind::Request(_));
+    let has_plus = !matches!(kind, RowKind::Request(_) | RowKind::WebSocket);
     let icons_w = if hovered { if has_plus { 62.0 } else { 36.0 } } else { 14.0 };
     let renaming = matches!(tc.rename, Some((t, _)) if *t == target);
     if renaming {
@@ -886,6 +909,7 @@ pub(super) const NEW_MENU: &str = "sb_new_menu";
 #[derive(Clone, Copy, PartialEq)]
 enum NewKind {
     Http,
+    WebSocket,
     Collection,
     Environment,
     Entity(EntityKind),
@@ -917,7 +941,7 @@ fn new_entries() -> [Vec<NewEntry>; 3] {
             entry(icons::SPARKLE, "AI", rgb(0x0c, 0xa3, 0x6b), Unsupported),
             entry(icons::PLUGS_CONNECTED, "MCP", None, Unsupported),
             entry(icons::BRACKETS_ANGLE, "gRPC", rgb(0x24, 0x6b, 0xd6), Unsupported),
-            entry(icons::PLUGS, "WebSocket", rgb(0xf0, 0x5a, 0x24), Unsupported),
+            entry(icons::PLUGS, "WebSocket", rgb(0xf0, 0x5a, 0x24), WebSocket),
             entry(icons::LIGHTNING, "Socket.IO", rgb(0xe0, 0x3a, 0x2f), Unsupported),
             entry(icons::RSS, "MQTT", rgb(0x82, 0x4c, 0xd6), Unsupported),
             entry(icons::DATABASE, "Data", rgb(0xd6, 0x3a, 0x6b), Unsupported),

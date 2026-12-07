@@ -45,6 +45,32 @@ impl Method {
     }
 }
 
+/// What a request talks: HTTP, or a WebSocket connection (`ws://` / `wss://`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+pub enum RequestKind {
+    #[default]
+    Http,
+    WebSocket,
+}
+
+impl RequestKind {
+    pub fn is_http(&self) -> bool {
+        *self == RequestKind::Http
+    }
+
+    /// The kind a URL's scheme implies, if it says: `ws(s)://` or `http(s)://`.
+    pub fn from_url(url: &str) -> Option<RequestKind> {
+        let lower = url.trim_start().get(..8).unwrap_or(url.trim_start()).to_ascii_lowercase();
+        if lower.starts_with("ws://") || lower.starts_with("wss://") {
+            Some(RequestKind::WebSocket)
+        } else if lower.starts_with("http://") || lower.starts_with("https://") {
+            Some(RequestKind::Http)
+        } else {
+            None
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct KeyValue {
     pub enabled: bool,
@@ -439,6 +465,9 @@ impl Default for RequestSettings {
 pub struct Request {
     pub id: Uuid,
     pub name: String,
+    /// HTTP or WebSocket. Left out of the JSON for HTTP requests.
+    #[serde(skip_serializing_if = "RequestKind::is_http")]
+    pub kind: RequestKind,
     pub method: Method,
     pub url: String,
     pub params: Vec<KeyValue>,
@@ -524,6 +553,7 @@ impl Default for Request {
         Self {
             id: Uuid::new_v4(),
             name: "New Request".into(),
+            kind: RequestKind::Http,
             method: Method::Get,
             url: String::new(),
             params: Vec::new(),
@@ -540,6 +570,10 @@ impl Default for Request {
 }
 
 impl Request {
+    pub fn is_websocket(&self) -> bool {
+        self.kind == RequestKind::WebSocket
+    }
+
     /// Deep copy with fresh ids.
     pub fn duplicate(&self) -> Self {
         Self { id: Uuid::new_v4(), name: format!("{} Copy", self.name), examples: self.fresh_examples(), ..self.clone() }
@@ -893,6 +927,20 @@ pub struct Workspace {
     pub toolsets: Vec<Toolset>,
     /// Proxy and certificates (Settings).
     pub network: NetSettings,
+    /// Collections kept as files in Git repositories.
+    pub git_links: Vec<GitLink>,
+}
+
+/// A collection mirrored to a JSON file in a Git repository: the app writes the file when the
+/// collection changes and reloads the collection when the file changes (pull, branch switch).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct GitLink {
+    pub collection: Uuid,
+    /// Absolute path of the collection file.
+    pub path: String,
+    /// Write tokens and passwords into the file too. Off: they stay in the local workspace only.
+    pub include_secrets: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -923,6 +971,7 @@ impl Default for Workspace {
             documents: Vec::new(),
             toolsets: Vec::new(),
             network: NetSettings::default(),
+            git_links: Vec::new(),
         }
     }
 }
@@ -1522,6 +1571,21 @@ mod tests {
         assert_eq!(routes.len(), 1);
         assert_eq!((routes[0].path.as_str(), routes[0].status, routes[0].method), ("/users/:id", 404, Some(Method::Get)));
         assert_eq!(routes[0].headers, vec![KeyValue::new("Content-Type", "application/json")], "content type from the body language");
+    }
+
+    #[test]
+    fn request_kind_from_url_and_old_json() {
+        assert_eq!(RequestKind::from_url("wss://x.io/s"), Some(RequestKind::WebSocket));
+        assert_eq!(RequestKind::from_url("  WS://x"), Some(RequestKind::WebSocket));
+        assert_eq!(RequestKind::from_url("https://x.io"), Some(RequestKind::Http));
+        assert_eq!(RequestKind::from_url("{{base}}/x"), None);
+        assert_eq!(RequestKind::from_url("ws"), None);
+        let r: Request = serde_json::from_str(r#"{"name":"old"}"#).unwrap();
+        assert!(!r.is_websocket());
+        assert!(serde_json::to_value(&r).unwrap().get("kind").is_none(), "HTTP requests keep the old JSON");
+        let ws = Request { kind: RequestKind::WebSocket, ..Default::default() };
+        let back: Request = serde_json::from_str(&serde_json::to_string(&ws).unwrap()).unwrap();
+        assert!(back.is_websocket());
     }
 
     #[test]

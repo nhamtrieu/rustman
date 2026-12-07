@@ -28,6 +28,11 @@ tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "time", "
 url = "2.5.8"
 uuid = { version = "1.29.3", features = ["v4", "serde"] }
 vt100 = "0.18.1"
+tokio-tungstenite = { version = "0.30", default-features = false, features = ["connect", "rustls-tls-native-roots"] }
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
+rustls-native-certs = "0.8"
+rustls-pki-types = "1"
+futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
 
 [profile.dev]
 debug = "line-tables-only"

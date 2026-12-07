@@ -15,13 +15,17 @@ impl RustmanApp {
         let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 46.0), Sense::hover());
         let cy = rect.center().y;
 
-        // "HTTP" badge.
-        let teal = Color32::from_rgb(0x4f, 0xc1, 0xcf);
-        paint_text(ui, pos2(rect.left(), cy - 4.0), "HTTP", semibold(8.0), teal, 30.0);
-        let ay = cy + 5.0;
-        let s = Stroke::new(1.2, teal);
-        ui.painter().hline(rect.left() + 1.0..=rect.left() + 19.0, ay, s);
-        ui.painter().line_segment([pos2(rect.left() + 15.0, ay - 3.0), pos2(rect.left() + 19.0, ay)], s);
+        // "HTTP" badge, or the plugs of a WebSocket request.
+        if self.tabs[i].request.is_websocket() {
+            ui.painter().text(pos2(rect.left() + 10.0, cy), Align2::CENTER_CENTER, icons::PLUGS, icon_font(18.0), p.orange);
+        } else {
+            let teal = Color32::from_rgb(0x4f, 0xc1, 0xcf);
+            paint_text(ui, pos2(rect.left(), cy - 4.0), "HTTP", semibold(8.0), teal, 30.0);
+            let ay = cy + 5.0;
+            let s = Stroke::new(1.2, teal);
+            ui.painter().hline(rect.left() + 1.0..=rect.left() + 19.0, ay, s);
+            ui.painter().line_segment([pos2(rect.left() + 15.0, ay - 3.0), pos2(rect.left() + 19.0, ay)], s);
+        }
 
         let mut x = rect.left() + 32.0;
         if let Some(c) = &coll_name {
@@ -114,24 +118,40 @@ impl RustmanApp {
             ui.painter().rect_filled(method_rect.shrink(1.0), 5.0, p.hover);
         }
         let tab = &mut self.tabs[i];
-        let m = tab.request.method;
-        paint_text(ui, pos2(method_rect.left() + 16.0, method_rect.center().y), m.as_str(), semibold(15.0), p.method(m), 90.0);
+        let is_ws = tab.request.is_websocket();
+        let (label, color) = if is_ws { ("WebSocket", p.orange) } else { (tab.request.method.as_str(), p.method(tab.request.method)) };
+        paint_text(ui, pos2(method_rect.left() + 16.0, method_rect.center().y), label, semibold(15.0), color, 90.0);
         ui.painter().text(pos2(method_rect.right() - 18.0, method_rect.center().y), Align2::CENTER_CENTER, icons::CARET_DOWN, icon_font(12.0), p.text2);
         ui.painter().vline(method_rect.right(), url_box.top() + 1.0..=url_box.bottom() - 1.0, Stroke::new(1.0, p.input_border));
+        let ws_live = tab.ws.is_live();
         egui::Popup::menu(&mr).width(140.0).show(|ui| {
-            for mm in Method::ALL {
-                let text = RichText::new(mm.as_str()).font(semibold(13.0)).color(p.method(mm));
-                if ui.selectable_label(tab.request.method == mm, text).clicked() {
-                    tab.request.method = mm;
+            // Switching kind is blocked while a connection is open.
+            ui.add_enabled_ui(!ws_live, |ui| {
+                for mm in Method::ALL {
+                    let text = RichText::new(mm.as_str()).font(semibold(13.0)).color(p.method(mm));
+                    if ui.selectable_label(!is_ws && tab.request.method == mm, text).clicked() {
+                        tab.request.method = mm;
+                        tab.request.kind = RequestKind::Http;
+                        ui.close();
+                    }
+                }
+                ui.separator();
+                let text = RichText::new("WebSocket").font(semibold(13.0)).color(p.orange);
+                if ui.selectable_label(is_ws, text).clicked() {
+                    tab.request.kind = RequestKind::WebSocket;
                     ui.close();
                 }
-            }
+            });
         });
 
         // URL text.
         let text_rect = Rect::from_min_max(pos2(method_rect.right() + 12.0, url_box.top() + 1.0), pos2(url_box.right() - 10.0, url_box.bottom() - 1.0));
-        let r = pm::var_edit(ui, text_rect, url_id, &mut tab.request.url, &vars, "Enter URL or paste text", regular(15.0));
+        let hint = if is_ws { "Enter a ws:// or wss:// URL" } else { "Enter URL or paste text" };
+        let r = pm::var_edit(ui, text_rect, url_id, &mut tab.request.url, &vars, hint, regular(15.0));
         if r.changed() {
+            if RequestKind::from_url(&tab.request.url) == Some(RequestKind::WebSocket) && !tab.ws.is_live() {
+                tab.request.kind = RequestKind::WebSocket;
+            }
             if tab.request.url.trim_start().starts_with("curl ") {
                 if let Ok(mut parsed) = import::parse_curl(&tab.request.url) {
                     parsed.id = tab.request.id;
@@ -143,6 +163,25 @@ impl RustmanApp {
             }
         }
         let mut send = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+
+        if tab.request.is_websocket() {
+            // Connect / Disconnect.
+            let live = tab.ws.is_live();
+            let connecting = matches!(tab.ws.status, super::websocket::WsStatus::Connecting);
+            let resp = ui.interact(send_rect, Id::unique("connect_btn"), Sense::click());
+            let (base, hover) = if live { (p.active, p.active.gamma_multiply(1.2)) } else { (p.accent, p.accent_hover) };
+            ui.painter().rect_filled(send_rect, 6.0, if resp.hovered() { hover } else { base });
+            let label = if connecting { "Cancel" } else if live { "Disconnect" } else { "Connect" };
+            ui.painter().text(send_rect.center(), Align2::CENTER_CENTER, label, semibold(15.0), if live { p.text } else { Color32::WHITE });
+            let clicked = resp.on_hover_text(if live { "Close the connection" } else { "Open the connection (Ctrl+Enter)" }).clicked();
+            if (clicked || send) && !live {
+                let ctx = ui.ctx().clone();
+                self.ws_connect(i, &ctx);
+            } else if clicked {
+                self.ws_disconnect(i);
+            }
+            return;
+        }
 
         // Send split button.
         let loading = matches!(tab.state, TabState::Loading { .. });
@@ -209,7 +248,13 @@ impl RustmanApp {
         };
         let mut open_cookies = false;
         let mut oauth_op = None;
+        let mut ws_send = false;
         let tab = &mut self.tabs[i];
+        let is_ws = tab.request.is_websocket();
+        // WebSocket requests have a message instead of a body, and no scripts or examples.
+        if is_ws && matches!(tab.req_section, ReqSection::Scripts | ReqSection::Examples) {
+            tab.req_section = ReqSection::Body;
+        }
         let base = Id::unique(("req", tab.request.id));
         let example_template = Example::from_request(&tab.request, "");
 
@@ -234,12 +279,16 @@ impl RustmanApp {
                 (ReqSection::Settings, None, "Settings", None, false),
             ];
             for (sec, icon, label, count, dot) in sections {
+                if is_ws && matches!(sec, ReqSection::Scripts | ReqSection::Examples) {
+                    continue;
+                }
+                let label = if is_ws && sec == ReqSection::Body { "Message" } else { label };
                 if pm::pill_tab(ui, icon, label, count, dot, tab.req_section == sec).clicked() {
                     tab.req_section = sec;
                 }
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if pm::text_button(ui, None, "Cookies", false).clicked() {
+                if !is_ws && pm::text_button(ui, None, "Cookies", false).clicked() {
                     open_cookies = true;
                 }
             });
@@ -285,6 +334,7 @@ impl RustmanApp {
                 }
                 pm::kv_table(ui, base.with("headers"), &mut tab.request.headers, &vars, TableOpts::default());
             }
+            ReqSection::Body if is_ws => ws_send = super::websocket::ws_composer(ui, tab, &vars),
             ReqSection::Body => body_editor(ui, base, &mut tab.request.body, &vars, p),
             ReqSection::Scripts => scripts_editor(ui, base, &mut tab.request.pre_request_script, &mut tab.request.post_response_script, &mut tab.script_phase),
             ReqSection::Examples => super::examples::examples_editor(ui, base, &mut tab.request.examples, &mut tab.example_sel, &example_template, &vars),
@@ -292,6 +342,9 @@ impl RustmanApp {
         });
         if open_cookies {
             self.cookies_open = true;
+        }
+        if ws_send {
+            self.ws_send(i);
         }
         if let Some(op) = oauth_op {
             let target = OAuthTarget::Request { request: self.tabs[i].request.id, collection: self.tabs[i].collection };

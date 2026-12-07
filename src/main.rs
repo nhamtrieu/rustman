@@ -8,6 +8,7 @@ mod icons;
 mod import;
 mod dataset;
 mod exec;
+mod gitsync;
 mod mcp;
 mod mock;
 mod oauth2;
@@ -21,6 +22,7 @@ mod sign;
 mod storage;
 mod theme;
 mod vars;
+mod ws;
 
 fn main() -> eframe::Result {
     let args: Vec<String> = std::env::args().collect();
