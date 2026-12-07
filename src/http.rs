@@ -269,7 +269,7 @@ pub fn set_network(n: &NetSettings) {
     }
 }
 
-fn network() -> Arc<NetSettings> {
+pub fn network() -> Arc<NetSettings> {
     NETWORK.read().ok().and_then(|g| g.clone()).unwrap_or_default()
 }
 

@@ -555,6 +555,8 @@ impl RustmanApp {
                     }
                     Confirm::CloseTabs { keep } => self.save_and_close_tabs(keep),
                     Confirm::DeleteCollection(id) => {
+                        // The file stays in its repository.
+                        self.git_unlink(id);
                         self.ws.collections.retain(|c| c.id != id);
                         self.relink_tabs();
                     }
