@@ -849,15 +849,48 @@ pub struct VisualRow {
 pub struct WrapCache {
     key: (usize, usize, usize),
     rows: Vec<VisualRow>,
+    /// The lines (pointer, length) the fold data below was computed for.
+    fold_key: (usize, usize),
+    /// For each line that opens a foldable block, the line that closes it.
+    fold_end: Vec<Option<usize>>,
+    /// Opening lines of the blocks that are currently folded.
+    folded: std::collections::BTreeSet<usize>,
+}
+
+/// Foldable blocks of pretty-printed JSON: a line ending in `{` / `[` opens a block that the
+/// next line at the same depth starting with `}` / `]` closes. Returns the closing line per line.
+fn json_folds(lines: &[String]) -> Vec<Option<usize>> {
+    let mut end = vec![None; lines.len()];
+    let mut stack = Vec::new();
+    for (i, l) in lines.iter().enumerate() {
+        let t = l.trim();
+        if (t.starts_with('}') || t.starts_with(']'))
+            && let Some(s) = stack.pop()
+        {
+            end[s] = Some(i);
+        }
+        if t.ends_with('{') || t.ends_with('[') {
+            stack.push(i);
+        }
+    }
+    end
 }
 
 /// Splits lines into visual rows of at most `cols` characters. Continuation rows are indented
-/// to the line's own indentation plus `hang` extra columns.
-fn wrap_rows(lines: &[String], cols: usize, wrap: bool, hang: usize) -> Vec<VisualRow> {
+/// to the line's own indentation plus `hang` extra columns. Lines inside folded blocks
+/// (from the line after the opening one through the closing one) get no rows.
+fn wrap_rows(lines: &[String], cols: usize, wrap: bool, hang: usize, fold_end: &[Option<usize>], folded: &std::collections::BTreeSet<usize>) -> Vec<VisualRow> {
     let mut out = Vec::with_capacity(lines.len());
-    for (i, l) in lines.iter().enumerate() {
+    let mut i = 0;
+    while i < lines.len() {
+        let l = &lines[i];
+        let next = match fold_end.get(i).copied().flatten() {
+            Some(end) if folded.contains(&i) => end + 1,
+            _ => i + 1,
+        };
         if !wrap || l.chars().count() <= cols {
             out.push(VisualRow { line: i, start: 0, end: l.len() });
+            i = next;
             continue;
         }
         let indent = l.len() - l.trim_start().len();
@@ -875,6 +908,7 @@ fn wrap_rows(lines: &[String], cols: usize, wrap: bool, hang: usize) -> Vec<Visu
             count += 1;
         }
         out.push(VisualRow { line: i, start, end: l.len() });
+        i = next;
     }
     out
 }
@@ -1096,12 +1130,15 @@ pub fn code_view(ui: &mut Ui, id: Id, lines: &[String], hl: Highlight, cache: &m
     let gutter = char_w * digits as f32 + 28.0;
     let avail_w = ui.available_width() - gutter - 16.0;
     let cols = ((avail_w / char_w).floor() as usize).max(20);
-    let key = (lines.as_ptr() as usize, lines.len(), if st.wrap { cols * 16 + st.hang } else { 0 });
-    if cache.key != key {
-        cache.rows = wrap_rows(lines, cols, st.wrap, st.hang);
-        cache.key = key;
+    let foldable = matches!(hl, Highlight::Json);
+    let lines_key = (lines.as_ptr() as usize, lines.len());
+    if cache.fold_key != lines_key {
+        cache.fold_key = lines_key;
+        cache.fold_end = if foldable { json_folds(lines) } else { Vec::new() };
+        cache.folded.clear();
+        cache.key = (0, 0, 0);
     }
-    let rows = &cache.rows;
+    let key = (lines_key.0, lines_key.1, if st.wrap { cols * 16 + st.hang } else { 0 });
 
     // Search: matches per logical line.
     let mut all_matches: Vec<(usize, usize, usize)> = Vec::new(); // (line, start, end)
@@ -1113,6 +1150,24 @@ pub fn code_view(ui: &mut Ui, id: Id, lines: &[String], hl: Highlight, cache: &m
         }
     }
     let current = all_matches.get(st.current_match.min(all_matches.len().saturating_sub(1))).copied();
+    // Jumping to a match inside a folded block unfolds it.
+    if st.scroll_to_match
+        && let Some((line, _, _)) = current
+    {
+        let before = cache.folded.len();
+        let fold_end = &cache.fold_end;
+        cache.folded.retain(|&s| !(s < line && fold_end.get(s).copied().flatten().is_some_and(|e| line <= e)));
+        if cache.folded.len() != before {
+            cache.key = (0, 0, 0);
+        }
+    }
+    if cache.key != key {
+        cache.rows = wrap_rows(lines, cols, st.wrap, st.hang, &cache.fold_end, &cache.folded);
+        cache.key = key;
+    }
+    let rows = &cache.rows;
+    let (fold_end, folded) = (&cache.fold_end, &cache.folded);
+    let mut fold_action: Option<FoldAction> = None;
     let mut area = egui::ScrollArea::both().id_salt(id).auto_shrink(false);
     if st.scroll_to_match
         && let Some((line, s, _)) = current
@@ -1136,6 +1191,28 @@ pub fn code_view(ui: &mut Ui, id: Id, lines: &[String], hl: Highlight, cache: &m
                     font.clone(),
                     p.line_number,
                 );
+                // Fold toggle, between the line number and the text.
+                if fold_end.get(vr.line).copied().flatten().is_some() {
+                    let is_folded = folded.contains(&vr.line);
+                    let caret = Rect::from_center_size(pos2(rect.left() + gutter - 10.0, rect.center().y), vec2(16.0, row_h));
+                    let r = ui.interact(caret, id.with(("fold", vr.line)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+                    let color = if r.hovered() { p.text } else if is_folded { p.text2 } else { p.text3 };
+                    let glyph = if is_folded { icons::CARET_RIGHT } else { icons::CARET_DOWN };
+                    ui.painter().text(caret.center(), Align2::CENTER_CENTER, glyph, icon_font(11.0), color);
+                    if r.clicked() {
+                        fold_action = Some(FoldAction::Toggle(vr.line));
+                    }
+                    r.context_menu(|ui| {
+                        if ui.button("Fold all").clicked() {
+                            fold_action = Some(FoldAction::FoldAll);
+                            ui.close();
+                        }
+                        if ui.button("Unfold all").clicked() {
+                            fold_action = Some(FoldAction::UnfoldAll);
+                            ui.close();
+                        }
+                    });
+                }
             }
             let text_x = rect.left() + gutter;
             let indent = line.len() - line.trim_start_matches(' ').len();
@@ -1171,9 +1248,54 @@ pub fn code_view(ui: &mut Ui, id: Id, lines: &[String], hl: Highlight, cache: &m
             let label_rect = Rect::from_min_max(pos2(x0, rect.top()), pos2(x0 + galley.size().x, rect.bottom()));
             // Placed as a widget so horizontal scrolling knows the content width, and allows selection.
             ui.put(label_rect, egui::Label::new(galley).selectable(true).extend());
+            // Folded block: "{ … }," placeholder after the opening line; clicking it unfolds.
+            if vr.end == line.len()
+                && folded.contains(&vr.line)
+                && let Some(end) = fold_end.get(vr.line).copied().flatten()
+            {
+                let hidden = end - vr.line - 1;
+                let dots = "…";
+                let pill_w = text_width(ui, dots, font.clone()) + 10.0;
+                let pill = Rect::from_min_size(pos2(label_rect.right() + 4.0, rect.center().y - 8.0), vec2(pill_w, 16.0));
+                let r = ui
+                    .interact(pill, id.with(("fold_pill", vr.line)), Sense::click())
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .on_hover_text(format!("{hidden} hidden line{} — click to unfold", if hidden == 1 { "" } else { "s" }));
+                ui.painter().rect_filled(pill, 4.0, if r.hovered() { p.active } else { p.pill });
+                ui.painter().text(pill.center(), Align2::CENTER_CENTER, dots, font.clone(), p.text2);
+                let close = lines[end].trim();
+                let close_rect = Rect::from_min_max(pos2(pill.right() + 4.0, rect.top()), pos2(pill.right() + 4.0 + text_width(ui, close, font.clone()), rect.bottom()));
+                ui.put(close_rect, egui::Label::new(RichText::new(close).font(font.clone()).color(p.json_punct)).selectable(false).extend());
+                if r.clicked() {
+                    fold_action = Some(FoldAction::Toggle(vr.line));
+                }
+            }
         }
     });
+    if let Some(action) = fold_action {
+        match action {
+            FoldAction::Toggle(l) => {
+                if !cache.folded.remove(&l) {
+                    cache.folded.insert(l);
+                }
+            }
+            // Everything but the outermost block, so the top-level keys stay visible.
+            FoldAction::FoldAll => {
+                cache.folded = cache.fold_end.iter().enumerate().filter(|(i, e)| e.is_some() && *i > 0).map(|(i, _)| i).collect();
+            }
+            FoldAction::UnfoldAll => cache.folded.clear(),
+        }
+        cache.key = (0, 0, 0);
+        ui.ctx().request_repaint();
+    }
     all_matches.len()
+}
+
+#[derive(Clone, Copy)]
+enum FoldAction {
+    Toggle(usize),
+    FoldAll,
+    UnfoldAll,
 }
 
 // ---------------------------------------------------------------------------
@@ -1200,9 +1322,20 @@ mod tests {
     #[test]
     fn wrapping_and_search() {
         let lines = vec!["    \"key\": \"abcdefghijklmnopqrstuvwxyz\"".to_string()];
-        let rows = wrap_rows(&lines, 20, true, 0);
+        let rows = wrap_rows(&lines, 20, true, 0, &[], &Default::default());
         assert!(rows.len() > 1);
         assert_eq!(rows.last().unwrap().end, lines[0].len());
         assert_eq!(find_all("Hello hello", "HELLO"), vec![(0, 5), (6, 11)]);
+    }
+
+    #[test]
+    fn json_folding() {
+        let text = "{\n    \"a\": {\n        \"b\": [\n            1\n        ],\n        \"c\": {}\n    },\n    \"d\": 2\n}";
+        let lines: Vec<String> = text.lines().map(str::to_string).collect();
+        let ends = json_folds(&lines);
+        assert_eq!(ends, vec![Some(8), Some(6), Some(4), None, None, None, None, None, None]);
+        let folded = [1].into_iter().collect();
+        let shown: Vec<usize> = wrap_rows(&lines, 80, false, 0, &ends, &folded).iter().map(|r| r.line).collect();
+        assert_eq!(shown, vec![0, 1, 7, 8]);
     }
 }
