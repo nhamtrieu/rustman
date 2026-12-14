@@ -15,6 +15,8 @@ use crate::theme::{Palette, mono, pal, regular};
 
 const FONT_SIZE: f32 = 13.0;
 const SCROLLBACK: usize = 5000;
+/// The focused cursor is shown, then hidden, for this long each (seconds).
+const BLINK: f64 = 0.53;
 
 pub(super) struct Terminal {
     parser: Arc<Mutex<vt100::Parser>>,
@@ -26,6 +28,8 @@ pub(super) struct Terminal {
     pub shell: String,
     /// Fractional mouse-wheel lines not applied yet.
     scroll_acc: f32,
+    /// When the user last typed or focused the terminal: the cursor blinks from there, starting shown.
+    blink_start: f64,
 }
 
 fn nz(n: u16) -> NonZeroU16 {
@@ -72,7 +76,7 @@ impl Terminal {
                 })
                 .map_err(|e| e.to_string())?;
         }
-        Ok(Self { parser, writer, master: pair.master, child, exited, size: (rows, cols), shell, scroll_acc: 0.0 })
+        Ok(Self { parser, writer, master: pair.master, child, exited, size: (rows, cols), shell, scroll_acc: 0.0, blink_start: 0.0 })
     }
 
     fn write(&mut self, bytes: &[u8]) {
@@ -166,11 +170,17 @@ impl RustmanApp {
         let Some(term) = &mut self.terminal else { return };
         term.resize(rows, cols);
 
-        let (rect, resp) = ui.allocate_exact_size(ui.available_size(), Sense::click());
+        // Interact with `term_id` itself: egui drops focus from an id that no widget uses.
+        let (rect, _) = ui.allocate_exact_size(ui.available_size(), Sense::hover());
+        let resp = ui.interact(rect, term_id, Sense::click());
         if resp.clicked() || restart {
             ui.memory_mut(|m| m.request_focus(term_id));
         }
         let focused = ui.memory(|m| m.has_focus(term_id));
+        let now = ui.input(|i| i.time);
+        if resp.gained_focus() || resp.clicked() {
+            term.blink_start = now;
+        }
         if focused {
             ui.memory_mut(|m| m.set_focus_lock_filter(term_id, egui::EventFilter { tab: true, horizontal_arrows: true, vertical_arrows: true, escape: true }));
         }
@@ -215,6 +225,7 @@ impl RustmanApp {
                     return;
                 }
                 term.write(&out);
+                term.blink_start = now;
             }
         }
 
@@ -289,7 +300,12 @@ impl RustmanApp {
                 let (cr, cc) = screen.cursor_position();
                 let r = Rect::from_min_size(origin + vec2(cc as f32 * cell.x, cr as f32 * cell.y), cell);
                 if focused {
-                    painter.rect_filled(r, 1.0, p.text.gamma_multiply(0.55));
+                    let phase = (now - term.blink_start).max(0.0) / BLINK;
+                    if (phase as u64).is_multiple_of(2) {
+                        painter.rect_filled(r, 1.0, p.text.gamma_multiply(0.55));
+                    }
+                    // Wake up again when the cursor next turns on or off.
+                    ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64((1.0 - phase.fract()) * BLINK));
                 } else {
                     painter.rect_stroke(r, 1.0, Stroke::new(1.0, p.text3), StrokeKind::Inside);
                 }

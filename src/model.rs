@@ -456,7 +456,8 @@ pub struct RequestSettings {
 
 impl Default for RequestSettings {
     fn default() -> Self {
-        Self { timeout_ms: 30_000, follow_redirects: true, verify_ssl: true }
+        // 0 = never time out, like Postman: a request paused at a breakpoint keeps waiting.
+        Self { timeout_ms: 0, follow_redirects: true, verify_ssl: true }
     }
 }
 
@@ -929,6 +930,13 @@ pub struct Workspace {
     pub network: NetSettings,
     /// Collections kept as files in Git repositories.
     pub git_links: Vec<GitLink>,
+    /// Format version of the saved file, for migrations (see `storage::load`).
+    pub version: u32,
+}
+
+impl Workspace {
+    /// 1: the request timeout default went from 30 s to 0 (never).
+    pub const VERSION: u32 = 1;
 }
 
 /// A collection mirrored to a JSON file in a Git repository: the app writes the file when the
@@ -972,6 +980,7 @@ impl Default for Workspace {
             toolsets: Vec::new(),
             network: NetSettings::default(),
             git_links: Vec::new(),
+            version: Self::VERSION,
         }
     }
 }
