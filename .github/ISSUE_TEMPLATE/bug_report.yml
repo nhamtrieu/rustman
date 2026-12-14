@@ -1,0 +1,57 @@
+name: Bug report
+description: Something in Rustman does not work as expected
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting. Security problems go through [Report a vulnerability](https://github.com/nhamtrieu/rustman/security/advisories/new), not here.
+        Remove tokens, passwords and other secrets from anything you paste.
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: What you did, what you expected, and what happened instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Create a POST request to ...
+        2. Click Send
+        3. ...
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Rustman version
+      description: Help → About Rustman, or the release file you installed (e.g. v0.3.1, nightly, built from source at commit ...).
+    validations:
+      required: true
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating system
+      options:
+        - Linux (X11)
+        - Linux (Wayland)
+        - macOS (Apple Silicon)
+        - macOS (Intel)
+        - Windows
+    validations:
+      required: true
+  - type: textarea
+    id: details
+    attributes:
+      label: Screenshots, logs, request
+      description: A screenshot, Console output, or the request exported as cURL.
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Checks
+      options:
+        - label: I searched the existing issues and this is not a duplicate.
+          required: true
