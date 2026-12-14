@@ -200,3 +200,7 @@ cargo test
 # Test end-to-end với một echo server local (tuỳ chọn):
 RUSTMAN_TEST_URL=http://127.0.0.1:18765 cargo test
 ```
+
+## Đóng góp
+
+Xem [CONTRIBUTING.md](CONTRIBUTING.md) để biết cách báo lỗi, đề xuất tính năng và gửi pull request. Mọi người tham gia cần tuân theo [Code of Conduct](CODE_OF_CONDUCT.md). Lỗ hổng bảo mật vui lòng báo riêng theo [SECURITY.md](SECURITY.md); tình trạng hỗ trợ trợ năng (accessibility) ở [ACCESSIBILITY.md](ACCESSIBILITY.md).

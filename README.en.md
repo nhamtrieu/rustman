@@ -200,3 +200,7 @@ cargo test
 # End-to-end tests against a local echo server (optional):
 RUSTMAN_TEST_URL=http://127.0.0.1:18765 cargo test
 ```
+
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for how to report bugs, suggest features and send pull requests. Everyone taking part is expected to follow the [Code of Conduct](CODE_OF_CONDUCT.md). Please report security vulnerabilities privately as described in [SECURITY.md](SECURITY.md); accessibility support is described in [ACCESSIBILITY.md](ACCESSIBILITY.md).
