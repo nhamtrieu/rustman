@@ -257,6 +257,7 @@ fn to_reqwest_method(m: Method) -> reqwest::Method {
         Method::Delete => reqwest::Method::DELETE,
         Method::Head => reqwest::Method::HEAD,
         Method::Options => reqwest::Method::OPTIONS,
+        Method::Query => reqwest::Method::from_bytes(b"QUERY").expect("QUERY is a valid method token"),
     }
 }
 
@@ -650,6 +651,46 @@ mod tests {
                 let _ = sock.write_all(resp.as_bytes()).await;
             });
         }
+    }
+
+    #[test]
+    fn query_method_is_sent_with_its_body() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let listener = rt.block_on(tokio::net::TcpListener::bind("127.0.0.1:0")).unwrap();
+        let url = format!("http://127.0.0.1:{}/contacts", listener.local_addr().unwrap().port());
+        // Echoes the raw request back once headers and the whole body have arrived.
+        rt.spawn(async move {
+            let Ok((mut sock, _)) = listener.accept().await else { return };
+            let mut req = Vec::new();
+            let mut buf = [0u8; 4096];
+            loop {
+                let n = sock.read(&mut buf).await.unwrap_or(0);
+                req.extend_from_slice(&buf[..n]);
+                let text = String::from_utf8_lossy(&req).to_string();
+                let done = text.split_once("\r\n\r\n").is_some_and(|(head, body)| {
+                    let len = head.lines().find_map(|l| l.split_once(':').filter(|(k, _)| k.eq_ignore_ascii_case("content-length")).and_then(|(_, v)| v.trim().parse::<usize>().ok()));
+                    body.len() >= len.unwrap_or(0)
+                });
+                if n == 0 || done {
+                    break;
+                }
+            }
+            let resp = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", req.len());
+            let _ = sock.write_all(resp.as_bytes()).await;
+            let _ = sock.write_all(&req).await;
+        });
+
+        let mut req = Request { url, method: Method::Query, ..Default::default() };
+        req.body.mode = BodyMode::Raw;
+        req.body.raw_lang = crate::model::RawLang::Json;
+        req.body.raw = r#"{"select":["email"],"limit":10}"#.into();
+        let p = prepare(&req, &crate::vars::build_vars(&[]), None).unwrap();
+        let r = rt.block_on(execute_with(p, Arc::new(reqwest::cookie::Jar::default()), &NetSettings::default())).unwrap();
+        let echoed = String::from_utf8_lossy(&r.body).to_string();
+        assert!(echoed.starts_with("QUERY /contacts HTTP/1.1\r\n"), "{echoed}");
+        assert!(echoed.to_ascii_lowercase().contains("content-type: application/json"), "{echoed}");
+        assert!(echoed.ends_with(r#"{"select":["email"],"limit":10}"#), "{echoed}");
     }
 
     #[test]

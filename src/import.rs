@@ -878,6 +878,14 @@ mod tests {
     }
 
     #[test]
+    fn curl_query_method() {
+        let r = parse_curl(r#"curl -X QUERY https://api.x.io/contacts -H 'Content-Type: application/json' -d '{"limit":10}'"#).unwrap();
+        assert_eq!(r.method, Method::Query);
+        assert_eq!(r.body.mode, BodyMode::Raw);
+        assert_eq!(Method::parse("query"), Some(Method::Query));
+    }
+
+    #[test]
     fn curl_urlencoded_and_get() {
         let r = parse_curl("curl -d 'a=1&b=hello+world' http://h").unwrap();
         assert_eq!(r.body.mode, BodyMode::UrlEncoded);
