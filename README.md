@@ -45,7 +45,7 @@ scripts/install-desktop.sh --uninstall
 
 ## Tính năng
 
-- **Request**: GET/POST/PUT/PATCH/DELETE/HEAD/OPTIONS, query params đồng bộ hai chiều với URL, headers, nhiều tab (chuột phải vào tab: New Request, Duplicate Tab, Close / Force Close Tab, Close Other Tabs, Close All Tabs, Force Close All Tabs).
+- **Request**: GET/POST/PUT/PATCH/DELETE/HEAD/OPTIONS/QUERY (method mới của IETF: truy vấn có body, safe và idempotent), query params đồng bộ hai chiều với URL, headers, nhiều tab (chuột phải vào tab: New Request, Duplicate Tab, Close / Force Close Tab, Close Other Tabs, Close All Tabs, Force Close All Tabs).
 - **Body**: raw (JSON có tô màu, kiểm tra lỗi và Beautify; Text/XML/HTML/JS), x-www-form-urlencoded, form-data (text + file), binary, GraphQL.
 - **Auth**: Bearer, Basic, API Key (header/query), Digest (tự trả lời challenge 401; MD5, SHA-256, `-sess`), OAuth 2.0, AWS Signature v4 (kể cả session token cho credentials tạm thời), "Inherit auth from parent" lấy auth của folder gần nhất hoặc của collection.
 - **OAuth 2.0** (request hoặc collection): grant Authorization Code, Authorization Code (PKCE, SHA-256/plain), Implicit, Password Credentials, Client Credentials. Nút *Get New Access Token* mở trình duyệt; nếu Callback URL là `http://localhost:<port>` hoặc `127.0.0.1` thì Rustman tự bắt redirect, nếu không thì dán URL trình duyệt chuyển tới vào hộp thoại. Gửi client credentials bằng Basic header hoặc trong body; có Scope, State, Audience, Resource, Refresh Token URL. Token gắn vào header (prefix tuỳ chọn) hoặc query `access_token`; hiện thời hạn, nút *Refresh*/*Clear*, và *Auto-refresh*: token hết hạn được refresh trước khi gửi (cả trong Collection Runner). Request lấy token hiện trong Console. `{{biến}}` dùng được ở mọi ô.

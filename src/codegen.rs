@@ -1326,6 +1326,11 @@ fn c_libcurl(s: &Snippet, o: &Options) -> String {
     w.finish()
 }
 
+/// Comment-only snippet for a library whose fixed method list has no `QUERY`.
+fn no_query_method(lib: &str, instead: &str) -> String {
+    format!("// {lib} cannot send a QUERY request: its list of methods is fixed.\n// Use {instead} instead.")
+}
+
 fn cs_method(m: &str) -> String {
     let mut c = m.to_ascii_lowercase();
     if let Some(f) = c.get_mut(0..1) {
@@ -1337,7 +1342,8 @@ fn cs_method(m: &str) -> String {
 fn cs_httpclient(s: &Snippet, o: &Options) -> String {
     let mut w = W::new(o);
     w.l(0, "var client = new HttpClient();");
-    w.l(0, format!("var request = new HttpRequestMessage(HttpMethod.{}, {});", cs_method(s.method), q(&s.url)));
+    let method = if s.method == "QUERY" { format!("new HttpMethod({})", q(s.method)) } else { format!("HttpMethod.{}", cs_method(s.method)) };
+    w.l(0, format!("var request = new HttpRequestMessage({method}, {});", q(&s.url)));
     for (k, v) in s.headers_no_ct() {
         w.l(0, format!("request.Headers.Add({}, {});", q(k), q(v)));
     }
@@ -1378,6 +1384,9 @@ fn cs_httpclient(s: &Snippet, o: &Options) -> String {
 }
 
 fn cs_restsharp(s: &Snippet, o: &Options) -> String {
+    if s.method == "QUERY" {
+        return no_query_method("RestSharp", "C# - HttpClient");
+    }
     let verbatim = |t: &str| format!("@\"{}\"", t.replace('"', "\"\""));
     let mut w = W::new(o);
     w.l(0, "var options = new RestClientOptions(\"\")");
@@ -1602,6 +1611,9 @@ fn java_okhttp(s: &Snippet, o: &Options) -> String {
 }
 
 fn java_unirest(s: &Snippet, o: &Options) -> String {
+    if s.method == "QUERY" {
+        return no_query_method("Unirest for Java", "Java - OkHttp");
+    }
     let mut w = W::new(o);
     w.l(0, "Unirest.setTimeouts(0, 0);");
     w.l(0, format!("HttpResponse<String> response = Unirest.{}({})", s.method.to_ascii_lowercase(), q(&s.url)));
@@ -1810,7 +1822,7 @@ fn ocaml(s: &Snippet, o: &Options) -> String {
         w.l(2, format!("|> fun h -> Header.add h \"Content-Type\" {}", ocq(&ct)));
     }
     w.l(1, "in");
-    let method = format!("`{}", s.method);
+    let method = if s.method == "QUERY" { format!("(`Other {})", ocq(s.method)) } else { format!("`{}", s.method) };
     if body.is_some() {
         w.l(1, "let body = Cohttp_lwt.Body.of_string !postData in");
         w.blank();
@@ -2107,7 +2119,9 @@ fn powershell(s: &Snippet, o: &Options) -> String {
     if body {
         w.blank();
     }
-    let mut cmd = format!("$response = Invoke-RestMethod {} -Method {}", pwsh(&s.url), pwsh(s.method));
+    // -Method only takes the standard verbs; -CustomMethod (PowerShell 7+) takes any.
+    let flag = if s.method == "QUERY" { "-CustomMethod" } else { "-Method" };
+    let mut cmd = format!("$response = Invoke-RestMethod {} {flag} {}", pwsh(&s.url), pwsh(s.method));
     if !headers.is_empty() {
         cmd.push_str(" -Headers $headers");
     }
@@ -2243,15 +2257,20 @@ fn ruby(s: &Snippet, o: &Options) -> String {
     }
     w.blank();
     let cls = match s.method {
-        "GET" => "Get",
-        "POST" => "Post",
-        "PUT" => "Put",
-        "PATCH" => "Patch",
-        "DELETE" => "Delete",
-        "HEAD" => "Head",
-        _ => "Options",
+        "GET" => Some("Get"),
+        "POST" => Some("Post"),
+        "PUT" => Some("Put"),
+        "PATCH" => Some("Patch"),
+        "DELETE" => Some("Delete"),
+        "HEAD" => Some("Head"),
+        "OPTIONS" => Some("Options"),
+        _ => None,
     };
-    w.l(0, format!("request = Net::HTTP::{cls}.new(url)"));
+    match cls {
+        Some(cls) => w.l(0, format!("request = Net::HTTP::{cls}.new(url)")),
+        // Net::HTTP has no class for other methods: build a generic request that has a body.
+        None => w.l(0, format!("request = Net::HTTPGenericRequest.new({}, true, true, url)", rb(s.method))),
+    }
     for (k, v) in s.headers.iter().filter(|(k, _)| !(matches!(s.body, SBody::FormData(_)) && k.eq_ignore_ascii_case("content-type"))) {
         w.l(0, format!("request[{}] = {}", rb(k), rb(v)));
     }
@@ -2631,6 +2650,30 @@ mod tests {
                 assert!(code.contains("api.example.com"), "{lang:?} {mode:?} lost the host:\n{code}");
             }
         }
+    }
+
+    #[test]
+    fn query_method_snippets() {
+        let mut req = Request { url: "https://api.example.com/contacts".into(), method: Method::Query, ..Default::default() };
+        req.body.mode = BodyMode::Raw;
+        req.body.raw_lang = RawLang::Json;
+        req.body.raw = "{\"limit\": 10}".into();
+        let s = build(&req, &VarMap::new(), None).unwrap();
+        let code = |lang| generate(&s, &Options { lang, ..Default::default() });
+        assert!(code(Lang::Curl).contains("--request QUERY"), "{}", code(Lang::Curl));
+        assert!(code(Lang::Http).starts_with("QUERY /contacts HTTP/1.1"));
+        assert!(code(Lang::CsharpHttpClient).contains("new HttpRequestMessage(new HttpMethod(\"QUERY\"), "));
+        assert!(code(Lang::RubyNetHttp).contains("Net::HTTPGenericRequest.new(\"QUERY\", true, true, url)"));
+        assert!(code(Lang::PowershellRestMethod).contains("-CustomMethod 'QUERY'"), "{}", code(Lang::PowershellRestMethod));
+        assert!(code(Lang::OcamlCohttp).contains("(`Other \"QUERY\")"));
+        assert!(code(Lang::JavaOkHttp).contains(".method(\"QUERY\", body)"));
+        for lang in [Lang::CsharpRestSharp, Lang::JavaUnirest] {
+            assert!(code(lang).starts_with("// ") && code(lang).contains("cannot send a QUERY request"), "{lang:?}");
+        }
+        // Standard methods keep their usual form.
+        let get = build(&Request { url: "https://api.example.com/".into(), ..Default::default() }, &VarMap::new(), None).unwrap();
+        assert!(generate(&get, &Options { lang: Lang::PowershellRestMethod, ..Default::default() }).contains("-Method 'GET'"));
+        assert!(generate(&get, &Options { lang: Lang::CsharpHttpClient, ..Default::default() }).contains("HttpMethod.Get"));
     }
 
     /// `RUSTMAN_SNIPPET_DIR=dir cargo test dump_snippets` writes every snippet to disk for syntax checks.

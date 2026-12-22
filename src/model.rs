@@ -14,10 +14,12 @@ pub enum Method {
     Delete,
     Head,
     Options,
+    /// Safe, idempotent read with a request body (IETF httpbis "The HTTP QUERY Method").
+    Query,
 }
 
 impl Method {
-    pub const ALL: [Method; 7] = [
+    pub const ALL: [Method; 8] = [
         Method::Get,
         Method::Post,
         Method::Put,
@@ -25,6 +27,7 @@ impl Method {
         Method::Delete,
         Method::Head,
         Method::Options,
+        Method::Query,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -36,6 +39,7 @@ impl Method {
             Method::Delete => "DELETE",
             Method::Head => "HEAD",
             Method::Options => "OPTIONS",
+            Method::Query => "QUERY",
         }
     }
 

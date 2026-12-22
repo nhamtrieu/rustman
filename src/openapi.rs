@@ -4,7 +4,8 @@ use serde_json::{Map, Value, json};
 
 use crate::model::{Body, BodyMode, Collection, FormField, Folder, Item, KeyValue, Method, RawLang, Request};
 
-const METHODS: [(&str, Method); 7] = [
+/// Operation keys of a path item (`query` is new in OpenAPI 3.2).
+const METHODS: [(&str, Method); 8] = [
     ("get", Method::Get),
     ("post", Method::Post),
     ("put", Method::Put),
@@ -12,6 +13,7 @@ const METHODS: [(&str, Method); 7] = [
     ("delete", Method::Delete),
     ("head", Method::Head),
     ("options", Method::Options),
+    ("query", Method::Query),
 ];
 
 /// Parses YAML or JSON into a JSON value (YAML is a superset of JSON).
@@ -380,6 +382,26 @@ mod tests {
         assert_eq!(r.name, "addPet");
         let body: Value = serde_json::from_str(&r.body.raw).unwrap();
         assert_eq!(body, json!({"name": "Rex", "tags": ["string"]}));
+    }
+
+    #[test]
+    fn openapi_32_query_operation() {
+        let spec = r#"{"openapi": "3.2.0", "info": {"title": "Q", "version": "1"},
+          "paths": {"/contacts": {"query": {"operationId": "findContacts"}, "get": {"operationId": "listContacts"}}}}"#;
+        let ol = outline(spec).unwrap();
+        assert!(ol.endpoints.iter().any(|e| e.method == Method::Query && e.path == "/contacts"));
+        let c = to_collection(spec).unwrap();
+        let mut methods = Vec::new();
+        fn walk(items: &[Item], out: &mut Vec<(Method, String)>) {
+            for it in items {
+                match it {
+                    Item::Request(r) => out.push((r.method, r.name.clone())),
+                    Item::Folder(f) => walk(&f.items, out),
+                }
+            }
+        }
+        walk(&c.items, &mut methods);
+        assert!(methods.contains(&(Method::Query, "findContacts".into())), "{methods:?}");
     }
 
     #[test]

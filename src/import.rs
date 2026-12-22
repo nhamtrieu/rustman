@@ -627,16 +627,121 @@ pub fn export_postman_environment(e: &Environment) -> String {
 // cURL -> Request
 // ---------------------------------------------------------------------------
 
+/// True when the command looks like Windows cmd.exe syntax ("Copy as cURL (cmd)"
+/// in Chrome/Edge): arguments wrapped in `^"…^"` and special chars caret-escaped.
+fn is_windows_cmd(cmd: &str) -> bool {
+    cmd.contains("^\\^\"")
+        || cmd.trim_start().starts_with("^\"")
+        || cmd.contains(" ^\"")
+        || cmd.contains("\t^\"")
+        || cmd.contains("\n^\"")
+}
+
+/// Split a cmd.exe command line the way cmd.exe + the MS C runtime would:
+/// 1. cmd.exe removes `^` escapes (outside cmd-quoted text) and `^`+newline continuations;
+/// 2. the CRT splits on whitespace, honouring `"…"` and `\"` / backslash rules.
+fn split_windows_cmd(cmd: &str) -> Result<Vec<String>, String> {
+    // Stage 1: cmd.exe caret processing.
+    let mut stage1 = String::with_capacity(cmd.len());
+    let mut chars = cmd.chars().peekable();
+    let mut in_quotes = false;
+    while let Some(c) = chars.next() {
+        match c {
+            '^' if !in_quotes => match chars.next() {
+                // `^` at end of line: drop the newline, the next char is taken literally.
+                Some('\r') if chars.peek() == Some(&'\n') => {
+                    chars.next();
+                    if let Some(n) = chars.next() {
+                        stage1.push(n);
+                    }
+                }
+                Some('\n') => {
+                    if let Some(n) = chars.next() {
+                        stage1.push(n);
+                    }
+                }
+                Some(n) => stage1.push(n),
+                None => {}
+            },
+            '"' => {
+                in_quotes = !in_quotes;
+                stage1.push(c);
+            }
+            '\r' | '\n' if !in_quotes => stage1.push(' '),
+            _ => stage1.push(c),
+        }
+    }
+
+    // Stage 2: MS C runtime argv parsing.
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut has_token = false;
+    let mut in_quotes = false;
+    let mut chars = stage1.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' => {
+                let mut n = 1;
+                while chars.peek() == Some(&'\\') {
+                    chars.next();
+                    n += 1;
+                }
+                if chars.peek() == Some(&'"') {
+                    cur.extend(std::iter::repeat_n('\\', n / 2));
+                    if n % 2 == 1 {
+                        chars.next();
+                        cur.push('"');
+                    }
+                } else {
+                    cur.extend(std::iter::repeat_n('\\', n));
+                }
+                has_token = true;
+            }
+            '"' => {
+                if in_quotes && chars.peek() == Some(&'"') {
+                    // `""` inside quotes is a literal quote.
+                    chars.next();
+                    cur.push('"');
+                } else {
+                    in_quotes = !in_quotes;
+                }
+                has_token = true;
+            }
+            c if c.is_whitespace() && !in_quotes => {
+                if has_token {
+                    out.push(std::mem::take(&mut cur));
+                    has_token = false;
+                }
+            }
+            _ => {
+                cur.push(c);
+                has_token = true;
+            }
+        }
+    }
+    if in_quotes {
+        return Err("Cannot parse command: missing closing quote".into());
+    }
+    if has_token {
+        out.push(cur);
+    }
+    Ok(out)
+}
+
 pub fn parse_curl(cmd: &str) -> Result<Request, String> {
-    // Join line continuations (bash `\`, Windows cmd `^`, PowerShell backtick).
-    let joined = cmd
-        .replace("\\\r\n", " ")
-        .replace("\\\n", " ")
-        .replace("^\r\n", " ")
-        .replace("^\n", " ")
-        .replace("`\r\n", " ")
-        .replace("`\n", " ");
-    let tokens = shell_words::split(joined.trim()).map_err(|e| format!("Cannot parse command: {e}"))?;
+    let tokens = if is_windows_cmd(cmd) {
+        split_windows_cmd(cmd.trim())?
+    } else {
+        // Join line continuations (bash `\`, Windows cmd `^`, PowerShell backtick).
+        let joined = cmd
+            .replace("\\\r\n", " ")
+            .replace("\\\n", " ")
+            .replace("^\r\n", " ")
+            .replace("^\n", " ")
+            .replace("`\r\n", " ")
+            .replace("`\n", " ");
+        shell_words::split(joined.trim()).map_err(|e| format!("Cannot parse command: {e}"))?
+    };
     let mut it = tokens.into_iter().peekable();
     match it.peek() {
         Some(t) if t == "curl" || t.ends_with("/curl") || t.ends_with("curl.exe") => {
@@ -868,6 +973,26 @@ mod tests {
     }
 
     #[test]
+    fn curl_windows_cmd() {
+        let cmd = "curl --url ^\"https://api.x.io/user/search^\" ^\r\n  -H ^\"authorization: Bearer abc.def^\" ^\r\n  -H ^\"content-type: application/json^\" ^\r\n  -H ^\"sec-ch-ua: ^\\^\"Google Chrome^\\^\";v=^\\^\"159^\\^\", ^\\^\"Not/A^)Brand^\\^\";v=^\\^\"8^\\^\"^\" ^\r\n  -H ^\"user-agent: Mozilla/5.0 ^(Windows NT 10.0; Win64; x64^)^\" ^\r\n  --data-raw ^\"^{^\\^\"journeys^\\^\":^[^{^\\^\"deptAirport^\\^\":^\\^\"SEL^\\^\"^}^],^\\^\"adultCount^\\^\":1^}^\"";
+        let r = parse_curl(cmd).unwrap();
+        assert_eq!(r.method, Method::Post);
+        assert_eq!(r.url, "https://api.x.io/user/search");
+        assert_eq!(r.headers[0].value, "Bearer abc.def");
+        assert_eq!(r.headers[2].value, r#""Google Chrome";v="159", "Not/A)Brand";v="8""#);
+        assert_eq!(r.headers[3].value, "Mozilla/5.0 (Windows NT 10.0; Win64; x64)");
+        assert_eq!(r.body.mode, BodyMode::Raw);
+        let v: Value = serde_json::from_str(&r.body.raw).unwrap();
+        assert_eq!(v["journeys"][0]["deptAirport"], "SEL");
+        assert_eq!(v["adultCount"], 1);
+        // Plain cmd quoting with LF line endings.
+        let r = parse_curl("curl \"http://h/a\" ^\n -H \"X-A: 1\" -d \"{\\\"a\\\":1}\"").unwrap();
+        assert_eq!(r.url, "http://h/a");
+        assert_eq!(r.headers[0].value, "1");
+        assert!(r.body.raw.contains("\"a\": 1"));
+    }
+
+    #[test]
     fn curl_form_and_user() {
         let r = parse_curl("curl -XPUT -u admin:secret -F name=x -F file=@/tmp/a.png http://h/up").unwrap();
         assert_eq!(r.method, Method::Put);
@@ -875,6 +1000,14 @@ mod tests {
         assert_eq!(r.body.form_data.len(), 2);
         assert_eq!(r.body.form_data[1].kind, FormFieldKind::File);
         assert_eq!(r.body.form_data[1].value, "/tmp/a.png");
+    }
+
+    #[test]
+    fn curl_query_method() {
+        let r = parse_curl(r#"curl -X QUERY https://api.x.io/contacts -H 'Content-Type: application/json' -d '{"limit":10}'"#).unwrap();
+        assert_eq!(r.method, Method::Query);
+        assert_eq!(r.body.mode, BodyMode::Raw);
+        assert_eq!(Method::parse("query"), Some(Method::Query));
     }
 
     #[test]
